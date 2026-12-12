@@ -59,6 +59,9 @@ class CodelistSummary(BaseModel):
 class SearchResponse(BaseModel):
     query: str
     total: int
+    returned_count: int = 0
+    next_cursor: int | None = None
+    truncated: bool = False
     results: list[CodeItem]
     warnings: list[str] = Field(default_factory=list)
 
@@ -120,6 +123,9 @@ class ChoiceListResponse(BaseModel):
     codelist_id: str | None = None
     codelist_title: str | None = None
     option_count: int
+    total: int
+    truncated: bool
+    next_cursor: int | None
     level: int | None
     format: str
     rows: list[dict[str, Any]]

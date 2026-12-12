@@ -130,9 +130,10 @@ def search_codes(
     classification_ids: list[str] | None = None,
     codelist_id: str | None = None,
     limit: Annotated[int, Field(ge=1, le=100)] = 20,
+    cursor: Annotated[int, Field(ge=0)] = 0,
 ) -> SearchResponse:
     """Full-text search labels and notes. Results restrict to one option list only when codelist_id is explicitly supplied."""
-    return registry_search_codes(query, classification_ids, limit, codelist_id)
+    return registry_search_codes(query, classification_ids, limit, codelist_id, cursor)
 
 
 @mcp.tool(title="Get code definition", annotations=READ_ONLY)
@@ -146,9 +147,10 @@ def browse_hierarchy(
     classification_id: str,
     parent_code: str | None = None,
     limit: Annotated[int, Field(ge=1, le=500)] = 200,
+    cursor: Annotated[int, Field(ge=0)] = 0,
 ) -> list[CodeItem]:
-    """Browse top-level nodes or immediate children. Curated families return node_kind=codelist containers at root; pass that code as parent_code to browse its options."""
-    return registry_browse_hierarchy(classification_id, parent_code, limit)
+    """Browse top-level nodes or immediate children. Advance cursor by the returned count until a short or empty page. Curated families return node_kind=codelist containers at root; pass that code as parent_code to browse its options."""
+    return registry_browse_hierarchy(classification_id, parent_code, limit, cursor)
 
 
 @mcp.tool(title="Validate classification codes", annotations=READ_ONLY)
@@ -176,9 +178,10 @@ def export_choice_list(
     codelist_id: str | None = None,
     format: Literal["xlsform", "simple"] = "xlsform",
     limit: Annotated[int, Field(ge=1, le=10000)] = 1000,
+    cursor: Annotated[int, Field(ge=0)] = 0,
 ) -> ChoiceListResponse:
-    """Return a structured choice list at a selected hierarchy level. MICS exports require one codelist_id and never merge unrelated answer lists."""
-    return export_choices(classification_id, level, format, limit, codelist_id)
+    """Return a choice list page. Follow next_cursor until null and combine pages before use. MICS exports require one codelist_id and never merge unrelated answer lists."""
+    return export_choices(classification_id, level, format, limit, codelist_id, cursor)
 
 
 def main() -> None:

@@ -66,6 +66,11 @@ def _require_classification(classification_id: str) -> ClassificationSummary:
     return get_classification(classification_id)
 
 
+def _validate_cursor(cursor: int) -> None:
+    if not 0 <= cursor <= 2**63 - 1:
+        raise ValueError("Invalid cursor.")
+
+
 def _validate_limit(limit: int, maximum: int) -> None:
     if not 1 <= limit <= maximum:
         raise ValueError(f"limit must be between 1 and {maximum}.")
@@ -189,7 +194,9 @@ def search_codes(
     classification_ids: list[str] | None = None,
     limit: int = 20,
     codelist_id: str | None = None,
+    cursor: int = 0,
 ) -> SearchResponse:
+    _validate_cursor(cursor)
     if not query.strip():
         raise ValueError("query must not be empty")
     _validate_limit(limit, 100)
@@ -229,9 +236,13 @@ def search_codes(
             results=[],
             warnings=["No searchable letters or numbers were supplied."],
         )
-    sql = f"SELECT c.*, m.version AS classification_version, m.name AS source_title, m.source_url, -bm25(codes_fts, 8.0, 4.0, 2.0, 1.0, 1.0) AS score FROM codes_fts JOIN codes c ON c.rowid=codes_fts.rowid JOIN classifications m ON m.id=c.classification_id WHERE codes_fts MATCH ?{filters} ORDER BY score DESC, length(c.code), c.code LIMIT ?"
+    sql = f"SELECT c.*, m.version AS classification_version, m.name AS source_title, m.source_url, -bm25(codes_fts, 8.0, 4.0, 2.0, 1.0, 1.0) AS score FROM codes_fts JOIN codes c ON c.rowid=codes_fts.rowid JOIN classifications m ON m.id=c.classification_id WHERE codes_fts MATCH ?{filters} ORDER BY score DESC, length(c.code), c.code, c.rowid LIMIT ? OFFSET ?"
     with connect() as conn:
-        rows = conn.execute(sql, [fts, *args, limit]).fetchall()
+        count_sql = f"""SELECT COUNT(*) FROM codes_fts
+            JOIN codes c ON c.rowid=codes_fts.rowid
+            JOIN classifications m ON m.id=c.classification_id WHERE codes_fts MATCH ?{filters}"""
+        total = conn.execute(count_sql, [fts, *args]).fetchone()[0]
+        rows = conn.execute(sql, [fts, *args, limit, cursor]).fetchall()
     warnings = []
     if not rows:
         warnings.append(
@@ -239,7 +250,10 @@ def search_codes(
         )
     return SearchResponse(
         query=query,
-        total=len(rows),
+        total=total,
+        returned_count=len(rows),
+        truncated=len(rows) < total,
+        next_cursor=cursor + len(rows) if cursor + len(rows) < total else None,
         results=[CodeItem(**dict(row)) for row in rows],
         warnings=warnings,
     )
@@ -276,8 +290,10 @@ def get_code(classification_id: str, code: str) -> CodeItem:
 
 
 def browse_hierarchy(
-    classification_id: str, parent_code: str | None = None, limit: int = 200
+    classification_id: str, parent_code: str | None = None, limit: int = 200,
+    cursor: int = 0,
 ) -> list[CodeItem]:
+    _validate_cursor(cursor)
     _require_classification(classification_id)
     _validate_limit(limit, 500)
     with connect() as conn:
@@ -297,25 +313,28 @@ def browse_hierarchy(
                     codelist_id=item.codelist_id,
                     node_kind="codelist",
                 )
-                for item in codelists[:limit]
+                for item in codelists[cursor : cursor + limit]
             ]
         if parent_code is None:
             rows = conn.execute(
                 _code_select()
-                + " WHERE c.classification_id=? AND c.parent_code IS NULL ORDER BY c.code LIMIT ?",
-                (classification_id, limit),
+                + " WHERE c.classification_id=? AND c.parent_code IS NULL ORDER BY c.code, c.rowid LIMIT ? OFFSET ?",
+                (classification_id, limit, cursor),
             ).fetchall()
-            if not rows:
+            if not rows and not conn.execute(
+                "SELECT 1 FROM codes WHERE classification_id=? AND parent_code IS NULL LIMIT 1",
+                (classification_id,),
+            ).fetchone():
                 rows = conn.execute(
                     _code_select()
-                    + " WHERE c.classification_id=? AND c.level=(SELECT MIN(level) FROM codes WHERE classification_id=?) ORDER BY c.code LIMIT ?",
-                    (classification_id, classification_id, limit),
+                    + " WHERE c.classification_id=? AND c.level=(SELECT MIN(level) FROM codes WHERE classification_id=?) ORDER BY c.code, c.rowid LIMIT ? OFFSET ?",
+                    (classification_id, classification_id, limit, cursor),
                 ).fetchall()
         else:
             rows = conn.execute(
                 _code_select()
-                + " WHERE c.classification_id=? AND c.parent_code=? ORDER BY c.code LIMIT ?",
-                (classification_id, parent_code, limit),
+                + " WHERE c.classification_id=? AND c.parent_code=? ORDER BY c.code, c.rowid LIMIT ? OFFSET ?",
+                (classification_id, parent_code, limit, cursor),
             ).fetchall()
     return [CodeItem(**dict(row)) for row in rows]
 
@@ -501,7 +520,9 @@ def export_choices(
     format: str = "xlsform",
     limit: int = 1000,
     codelist_id: str | None = None,
+    cursor: int = 0,
 ) -> ChoiceListResponse:
+    _validate_cursor(cursor)
     meta = _require_classification(classification_id)
     _validate_limit(limit, 10000)
     selected_codelist = None
@@ -515,29 +536,28 @@ def export_choices(
             raise ValueError(f"Unknown codelist_id '{codelist_id}'. Run list_codelists first.")
         selected_codelist = available[codelist_id]
     with connect() as conn:
+        where = "classification_id=?"
+        params = [classification_id]
+        effective_level = level
         if codelist_id:
-            rows = conn.execute(
-                "SELECT code,label FROM codes WHERE classification_id=? AND codelist_id=? ORDER BY code LIMIT ?",
-                (classification_id, codelist_id, limit),
-            ).fetchall()
-        elif level is None:
-            levels = [
-                row[0]
-                for row in conn.execute(
-                    "SELECT DISTINCT level FROM codes WHERE classification_id=? AND level IS NOT NULL ORDER BY level",
-                    (classification_id,),
-                )
-            ]
-            effective_level = levels[0] if len(levels) > 1 else None
-            rows = conn.execute(
-                "SELECT code,label FROM codes WHERE classification_id=? AND (? IS NULL OR level=?) ORDER BY code LIMIT ?",
-                (classification_id, effective_level, effective_level, limit),
-            ).fetchall()
+            where += " AND codelist_id=?"
+            params.append(codelist_id)
         else:
-            rows = conn.execute(
-                "SELECT code,label FROM codes WHERE classification_id=? AND level=? ORDER BY code LIMIT ?",
-                (classification_id, level, limit),
-            ).fetchall()
+            if level is None:
+                first, last = conn.execute(
+                    "SELECT MIN(level), MAX(level) FROM codes WHERE classification_id=?",
+                    (classification_id,),
+                ).fetchone()
+                if first != last:
+                    effective_level = first
+            if effective_level is not None:
+                where += " AND level=?"
+                params.append(effective_level)
+        total = conn.execute(f"SELECT COUNT(*) FROM codes WHERE {where}", params).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT code,label FROM codes WHERE {where} ORDER BY code,rowid LIMIT ? OFFSET ?",
+            [*params, limit, cursor],
+        ).fetchall()
     if format == "xlsform":
         output = [
             {
@@ -550,7 +570,9 @@ def export_choices(
     else:
         output = [{"code": row["code"], "label": row["label"]} for row in rows]
     warnings = []
-    if level is None and "effective_level" in locals() and effective_level is not None:
+    if len(rows) < total:
+        warnings.append(f"Partial export: {len(rows)} of {total} options at offset {cursor}. Combine all pages before use.")
+    if level is None and effective_level is not None:
         warnings.append(
             f"This hierarchy has multiple levels; the export defaulted safely to top level {effective_level}. Specify level explicitly for another level."
         )
@@ -569,7 +591,10 @@ def export_choices(
         codelist_id=codelist_id,
         codelist_title=selected_codelist.title if selected_codelist else None,
         option_count=len(output),
-        level=level,
+        total=total,
+        truncated=len(output) < total,
+        next_cursor=cursor + len(output) if cursor + len(output) < total else None,
+        level=effective_level,
         format=format,
         rows=output,
         warning=" ".join(warnings),

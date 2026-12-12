@@ -4,7 +4,7 @@ A free, open-source, deterministic MCP server for discovering, explaining, valid
 
 It is designed for questionnaire development, survey coding, statistical harmonisation and reproducible analysis. No LLM, embedding service or paid AI runs inside the server. The connected AI client interprets the user's task; this service provides versioned official structures, deterministic retrieval and provenance.
 
-## Coverage (v0.5.2)
+## Coverage (registry v0.5.2, server v0.5.3)
 
 Production safeguards include first-class typed codelist hierarchy nodes, deterministic routing fixtures for every curated codelist, weekly authoritative-link checks, per-tool request IDs and latency logging, and documented OpenAI directory annotation justifications.
 
@@ -75,3 +75,7 @@ See [source audit](docs/source-audit.md) and [agent test prompts](docs/agent-tes
 - [Production operations](docs/operations.md)
 - [OpenAI directory submission evidence](docs/openai-directory-submission.md)
 - [Contributing](CONTRIBUTING.md) and [security policy](SECURITY.md)
+
+## 0.5.3 pagination
+
+Search and export report total matches and the count on this page (`returned_count` or `option_count`). A truncated page contains only part of the list. Repeat the same request with `cursor=next_cursor` until next_cursor is null. Combine all pages before use. For hierarchy lists, advance cursor by the number returned until a page has fewer than limit entries.
